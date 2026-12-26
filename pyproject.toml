@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dupehunter"
+version = "1.0.0"
+description = "Find duplicate files by content (SHA-256) and reclaim space safely / 按内容找重复文件，安全释放空间"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "manwcismo" }]
+dependencies = []
+
+[project.scripts]
+dupehunter = "dupehunter.cli:main"
+
+[tool.setuptools]
+packages = ["dupehunter"]

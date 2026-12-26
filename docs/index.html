@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DupeHunter — 重复文件查找演示 / Duplicate File Finder Demo</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0 auto; max-width: 860px; padding: 24px 16px 64px; line-height: 1.6; }
+  h1 { margin-bottom: 4px; }
+  .sub { opacity: .75; margin-top: 0; }
+  #drop { border: 2px dashed #888; border-radius: 12px; padding: 40px 16px; text-align: center; cursor: pointer; }
+  #drop.over { border-color: #2b7fff; background: rgba(43,127,255,.08); }
+  .warn { background: rgba(255,170,0,.15); border: 1px solid rgba(255,170,0,.6); border-radius: 8px; padding: 10px 14px; }
+  .group { border: 1px solid #8886; border-radius: 10px; padding: 12px 16px; margin: 14px 0; }
+  .group h3 { margin: 0 0 6px; font-size: 15px; word-break: break-all; }
+  .group ul { margin: 6px 0; padding-left: 20px; word-break: break-all; }
+  .summary { font-size: 18px; font-weight: 600; margin: 20px 0 4px; }
+  code { background: rgba(127,127,127,.18); padding: 1px 5px; border-radius: 4px; }
+  footer { margin-top: 40px; opacity: .75; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>🔎 DupeHunter</h1>
+<p class="sub">拖入多个文件，按内容（SHA-256）找出重复组。纯前端运行，文件不会上传到任何服务器。<br>
+Drop multiple files to find duplicates by content (SHA-256). Pure front-end — files never leave your browser.</p>
+
+<div id="drop" tabindex="0" role="button" aria-label="选择或拖入文件">
+  <p><strong>把文件拖到这里</strong>，或点击选择多个文件<br>Drag files here, or click to select multiple files</p>
+  <input type="file" id="picker" multiple hidden>
+</div>
+
+<p class="warn">⚠️ <strong>大文件限制：</strong>网页版把每个文件整体读入浏览器内存再用 Web Crypto 计算 SHA-256。单个大文件（几百 MB 以上）或一次拖入太多文件，可能非常慢、占用大量内存，甚至导致标签页崩溃。大批量 / 大文件请用命令行版：<code>python -m dupehunter &lt;目录&gt;</code>（分块读取，不占内存）。<br>
+<strong>Large-file limit:</strong> this demo loads each file fully into browser memory for Web Crypto SHA-256. Very large files (hundreds of MB+) or huge batches may be slow, memory-hungry, or crash the tab. Use the CLI for bulk/large files.</p>
+
+<div id="status"></div>
+<div id="results"></div>
+
+<footer>
+  <p>DupeHunter 命令行版：扫描目录、按大小分组、SHA-256 确认、<code>--trash</code> 安全移走多余副本。MIT License © manwcismo</p>
+</footer>
+
+<script>
+"use strict";
+const drop = document.getElementById("drop");
+const picker = document.getElementById("picker");
+const statusEl = document.getElementById("status");
+const resultsEl = document.getElementById("results");
+
+function humanSize(n) {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let v = n, i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(2)) + " " + units[i];
+}
+
+async function sha256Hex(file) {
+  const buf = await file.arrayBuffer();
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function handleFiles(fileList) {
+  const files = [...fileList];
+  resultsEl.innerHTML = "";
+  if (files.length < 2) {
+    statusEl.textContent = "至少选择 2 个文件才能找重复。/ Pick at least 2 files.";
+    return;
+  }
+  // Group by size first: only same-size files need hashing (same strategy as the CLI).
+  const bySize = new Map();
+  for (const f of files) {
+    if (!bySize.has(f.size)) bySize.set(f.size, []);
+    bySize.get(f.size).push(f);
+  }
+  const candidates = [...bySize.values()].filter(g => g.length >= 2).flat();
+  statusEl.textContent = `共 ${files.length} 个文件，其中 ${candidates.length} 个大小相同、需要计算哈希… / Hashing ${candidates.length} same-size file(s)…`;
+
+  const byHash = new Map();
+  let done = 0;
+  for (const f of candidates) {
+    const hex = await sha256Hex(f);
+    const key = f.size + ":" + hex;
+    if (!byHash.has(key)) byHash.set(key, { size: f.size, hex, files: [] });
+    byHash.get(key).files.push(f);
+    done++;
+    statusEl.textContent = `哈希计算中 ${done}/${candidates.length}… / Hashing ${done}/${candidates.length}…`;
+  }
+
+  const groups = [...byHash.values()]
+    .filter(g => g.files.length >= 2)
+    .sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1));
+
+  if (!groups.length) {
+    statusEl.textContent = "";
+    resultsEl.innerHTML = "<p class='summary'>✅ 没有发现内容完全相同的重复文件。/ No duplicates found.</p>";
+    return;
+  }
+  const totalReclaimable = groups.reduce((s, g) => s + g.size * (g.files.length - 1), 0);
+  statusEl.textContent = "";
+  let html = `<p class="summary">发现 ${groups.length} 组重复，每组保留 1 份可释放 ${humanSize(totalReclaimable)}（${totalReclaimable} 字节）。</p>`;
+  groups.forEach((g, i) => {
+    const reclaimable = g.size * (g.files.length - 1);
+    html += `<div class="group"><h3>[${i + 1}] SHA-256: ${g.hex}</h3>` +
+      `<div>单文件 ${humanSize(g.size)}（${g.size} 字节）· ${g.files.length} 份 · 可释放 ${humanSize(reclaimable)}</div><ul>` +
+      g.files.map(f => `<li>${f.name.replace(/[<>&"]/g, c => ({"<":"&lt;",">":"&gt;","&":"&amp;",'"':"&quot;"}[c]))}</li>`).join("") +
+      `</ul></div>`;
+  });
+  resultsEl.innerHTML = html;
+}
+
+drop.addEventListener("click", () => picker.click());
+drop.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") picker.click(); });
+picker.addEventListener("change", () => handleFiles(picker.files));
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => handleFiles(e.dataTransfer.files));
+</script>
+</body>
+</html>
