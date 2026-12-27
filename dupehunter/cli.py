@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -10,17 +11,27 @@ from . import __version__
 from .core import find_duplicates, human_size, move_to_trash, plan_actions
 
 
+_SIZE_RE = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*(B|K|KB|KIB|M|MB|MIB|G|GB|GIB|T|TB|TIB)?$"
+)
+_SIZE_MULT = {
+    None: 1, "B": 1,
+    "K": 1024, "KB": 1024, "KIB": 1024,
+    "M": 1024**2, "MB": 1024**2, "MIB": 1024**2,
+    "G": 1024**3, "GB": 1024**3, "GIB": 1024**3,
+    "T": 1024**4, "TB": 1024**4, "TIB": 1024**4,
+}
+
+
 def parse_size(text: str) -> int:
-    """Parse sizes like 1024, 10K, 5M, 1G (binary units)."""
-    t = text.strip().upper()
-    mult = 1
-    for suffix, m in (("KIB", 1024), ("MIB", 1024**2), ("GIB", 1024**3),
-                      ("K", 1024), ("M", 1024**2), ("G", 1024**3), ("B", 1)):
-        if t.endswith(suffix):
-            mult = m
-            t = t[: -len(suffix)]
-            break
-    return int(float(t) * mult)
+    """Parse sizes like 1024, 10K, 5M, 1G, 2TB (binary units).
+
+    Raises ValueError for anything else (negatives, inf/nan, junk).
+    """
+    match = _SIZE_RE.match(text.strip().upper())
+    if not match:
+        raise ValueError(f"invalid size: {text!r}")
+    return int(float(match.group(1)) * _SIZE_MULT[match.group(2)])
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -63,8 +74,36 @@ def main(argv=None) -> int:
             print(f"error: path does not exist: {d}", file=sys.stderr)
         return 2
 
+    if args.dry_run and not (args.trash or args.delete):
+        print("warning: --dry-run has no effect without --trash/--delete; "
+              "report only.", file=sys.stderr)
+    if args.trash:
+        trash_path = Path(args.trash)
+        if trash_path.exists() and not trash_path.is_dir():
+            print(f"error: --trash path exists and is not a directory: "
+                  f"{args.trash}", file=sys.stderr)
+            return 2
+        # A trash dir inside a scanned root gets rescanned next run,
+        # so copies pile up (trash/trash/...). Warn, don't forbid.
+        trash_resolved = trash_path.resolve()
+        for d in args.dirs:
+            root_resolved = Path(d).resolve()
+            if root_resolved.is_dir() and (
+                trash_resolved == root_resolved
+                or root_resolved in trash_resolved.parents
+            ):
+                print(f"warning: --trash dir {args.trash} is inside scanned "
+                      f"directory {d}; it will be rescanned on the next "
+                      "run. Prefer a trash dir outside the scan roots.",
+                      file=sys.stderr)
+                break
+
+    def _warn(path, exc):
+        print(f"warning: skipped unreadable {path}: {exc}", file=sys.stderr)
+
     groups = find_duplicates(args.dirs, min_size=min_size, exclude=args.exclude,
-                             follow_symlinks=args.follow_symlinks)
+                             follow_symlinks=args.follow_symlinks,
+                             on_error=_warn)
     plan = plan_actions(groups, keep=args.keep)
     total_reclaimable = sum(g.reclaimable for g in groups)
     total_files = sum(len(g.files) for g in groups)
@@ -90,20 +129,36 @@ def main(argv=None) -> int:
             "keep_policy": args.keep,
             "dry_run": bool(args.dry_run),
         }
+        errors = 0
         if acting:
+            extras_all = [f for _g, _k, extras in plan for f in extras]
+            if not args.dry_run:
+                # Same safety promise as human mode: the full list is
+                # printed (to stderr, keeping stdout valid JSON)
+                # before anything is moved or deleted.
+                verb = (f"move to trash dir {args.trash}" if args.trash
+                        else "PERMANENTLY DELETE")
+                print(f"{verb} {len(extras_all)} extra file(s) "
+                      f"(keep policy: {args.keep}):", file=sys.stderr)
+                for f in extras_all:
+                    print(f"    {f.path}", file=sys.stderr)
             for _g, _keeper, extras in plan:
                 for f in extras:
                     entry = {"path": str(f.path),
                              "action": "trash" if args.trash else "delete",
                              "dry_run": bool(args.dry_run)}
-                    if args.trash and not args.dry_run:
-                        entry["destination"] = str(move_to_trash(f.path, Path(args.trash), args.dirs))
-                    elif not args.dry_run:
-                        f.path.unlink()
+                    try:
+                        if args.trash and not args.dry_run:
+                            entry["destination"] = str(move_to_trash(f.path, Path(args.trash), args.dirs))
+                        elif not args.dry_run:
+                            f.path.unlink()
+                    except OSError as exc:
+                        entry["error"] = str(exc)
+                        errors += 1
                     actions.append(entry)
             out["actions"] = actions
         print(json.dumps(out, ensure_ascii=False, indent=2))
-        return 0
+        return 1 if errors else 0
 
     # Human-readable report
     if not groups:
@@ -135,16 +190,23 @@ def main(argv=None) -> int:
     if args.dry_run:
         print("[dry-run] Nothing was changed.")
         return 0
+    errors = 0
     for f in extras_all:
-        if args.trash:
-            dest = move_to_trash(f.path, Path(args.trash), args.dirs)
-            print(f"moved: {f.path} -> {dest}")
-        else:
-            f.path.unlink()
-            print(f"deleted: {f.path}")
+        try:
+            if args.trash:
+                dest = move_to_trash(f.path, Path(args.trash), args.dirs)
+                print(f"moved: {f.path} -> {dest}")
+            else:
+                f.path.unlink()
+                print(f"deleted: {f.path}")
+        except OSError as exc:
+            errors += 1
+            print(f"error: could not process {f.path}: {exc}",
+                  file=sys.stderr)
     print(f"Done. Freed up to {human_size(total_reclaimable)} "
-          f"({'moved to trash' if args.trash else 'deleted'}).")
-    return 0
+          f"({'moved to trash' if args.trash else 'deleted'})."
+          + (f" {errors} file(s) failed." if errors else ""))
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

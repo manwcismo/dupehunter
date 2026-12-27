@@ -37,7 +37,8 @@ Drop multiple files to find duplicates by content (SHA-256). Pure front-end — 
 <div id="results"></div>
 
 <footer>
-  <p>DupeHunter 命令行版：扫描目录、按大小分组、SHA-256 确认、<code>--trash</code> 安全移走多余副本。MIT License © manwcismo</p>
+  <p>DupeHunter 命令行版：扫描目录、按大小分组、SHA-256 确认、<code>--trash</code> 安全移走多余副本（网页演示只报告，不删不移）。MIT License © manwcismo ·
+  <a href="https://github.com/manwcismo/dupehunter">GitHub</a></p>
 </footer>
 
 <script>
@@ -48,7 +49,7 @@ const statusEl = document.getElementById("status");
 const resultsEl = document.getElementById("results");
 
 function humanSize(n) {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   let v = n, i = 0;
   while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
   return (i === 0 ? v : v.toFixed(2)) + " " + units[i];
@@ -76,10 +77,20 @@ async function handleFiles(fileList) {
   const candidates = [...bySize.values()].filter(g => g.length >= 2).flat();
   statusEl.textContent = `共 ${files.length} 个文件，其中 ${candidates.length} 个大小相同、需要计算哈希… / Hashing ${candidates.length} same-size file(s)…`;
 
+  if (!crypto.subtle) {
+    statusEl.textContent = "当前环境不支持 Web Crypto（需要 HTTPS 或 localhost），无法计算 SHA-256。请用命令行版。/ Web Crypto unavailable (needs HTTPS or localhost); use the CLI.";
+    return;
+  }
   const byHash = new Map();
   let done = 0;
   for (const f of candidates) {
-    const hex = await sha256Hex(f);
+    let hex;
+    try {
+      hex = await sha256Hex(f);
+    } catch (err) {
+      statusEl.textContent = `读取/哈希失败：${f.name}（${err.message}）。文件可能过大，请用命令行版。/ Failed to hash ${f.name}; try the CLI.`;
+      return;
+    }
     const key = f.size + ":" + hex;
     if (!byHash.has(key)) byHash.set(key, { size: f.size, hex, files: [] });
     byHash.get(key).files.push(f);

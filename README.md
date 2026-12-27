@@ -17,6 +17,9 @@
 ## 用法
 
 ```bash
+git clone https://github.com/manwcismo/dupehunter.git
+cd dupehunter
+
 # 方式一：免安装，直接运行
 python -m dupehunter <目录...>
 
@@ -49,19 +52,25 @@ python -m dupehunter ~/Downloads --delete
 |---|---|
 | `目录...` | 一个或多个要扫描的目录（递归），也可以传单个文件 |
 | `--json` | 输出 JSON（组、SHA-256、大小、可释放空间、保留文件、操作记录） |
-| `--min-size SIZE` | 忽略小于 SIZE 的文件，如 `1024`、`10K`、`5M`、`1G` |
-| `--exclude PATTERN` | 排除目录名/文件名/通配，可重复，如 `--exclude .git --exclude '*.log'` |
-| `--follow-symlinks` | 跟随符号链接（默认跳过，避免重复计数和死循环） |
+| `--min-size SIZE` | 忽略小于 SIZE 的文件，如 `1024`、`10K`、`5M`、`1G`、`2TB`（二进制单位，`KB`/`MB` 同义） |
+| `--exclude PATTERN` | 按目录名/文件名（不含路径）排除，支持通配，可重复，如 `--exclude .git --exclude '*.log'` |
+| `--follow-symlinks` | 跟随符号链接（默认跳过；跟随时有环路保护，不会死循环） |
 | `--keep oldest\|newest\|shortest-path` | 保留哪一份：最旧（默认）/ 最新 / 路径最短 |
 | `--trash DIR` | 把多余副本移到 DIR，保持相对路径，重名自动改名，**绝不覆盖** |
 | `--delete` | 永久删除多余副本（与 `--trash` 二选一） |
-| `--dry-run` | 配合 `--trash`/`--delete` 预览，不做任何改动 |
+| `--dry-run` | 配合 `--trash`/`--delete` 预览，不做任何改动（单独用会警告且只报告） |
+| `--version` | 打印版本 |
 
 ## 安全删除说明
 
 - **默认只报告**，不移动、不删除任何文件。
 - `--trash DIR` 是推荐方式：多余副本被移到你指定的目录并保持相对路径；目标位置已有同名文件时自动改名为 `名字 (1).ext`，绝不覆盖，确认无误后你再手动清空。
-- `--delete` 才会真删，且必须显式写出；执行前会先打印将处理的完整清单。
+- `--delete` 才会真删，且必须显式写出；执行前会先打印将处理的完整清单
+  （`--json` 时清单打到 stderr，stdout 保持纯 JSON）。
+- `--trash` 目录建议放在扫描目录**之外**；放在里面下次扫描会被重新扫到，
+  副本会越堆越多（工具会警告但不阻止）。
+- 读不了的文件/目录会被跳过并在 stderr 警告，不会静默漏报。
+- 退出码：0 = 成功；1 = 有文件处理失败；2 = 参数/路径错误。
 - 拿不准时先加 `--dry-run` 看清单。
 - 每组始终保留 1 份（由 `--keep` 决定），不会把一组删光。
 
@@ -102,6 +111,7 @@ Same-size files with different content are **not** false positives, and files di
 ### Usage
 
 ```bash
+git clone https://github.com/manwcismo/dupehunter.git && cd dupehunter
 python -m dupehunter <dirs...>          # run without installing
 pip install . && dupehunter <dirs...>   # or install the command
 
@@ -117,19 +127,23 @@ python -m dupehunter ~/Downloads --delete                          # permanent d
 |---|---|
 | `dirs...` | One or more directories to scan recursively (files also accepted) |
 | `--json` | JSON output (groups, SHA-256, sizes, reclaimable, keeper, actions) |
-| `--min-size SIZE` | Ignore files smaller than SIZE, e.g. `1024`, `10K`, `5M`, `1G` |
-| `--exclude PATTERN` | Exclude dir/file name or glob; repeatable |
-| `--follow-symlinks` | Follow symlinks (skipped by default) |
+| `--min-size SIZE` | Ignore files smaller than SIZE, e.g. `1024`, `10K`, `5M`, `1G`, `2TB` (binary units; `KB`/`MB` accepted) |
+| `--exclude PATTERN` | Exclude by dir/file name (basename only) or glob; repeatable |
+| `--follow-symlinks` | Follow symlinks (skipped by default; cycle-safe when enabled) |
 | `--keep oldest\|newest\|shortest-path` | Which copy to keep (default: oldest) |
 | `--trash DIR` | Move extra copies into DIR, preserving relative paths, auto-renaming on collision, **never overwriting** |
 | `--delete` | Permanently delete extra copies (mutually exclusive with `--trash`) |
-| `--dry-run` | With `--trash`/`--delete`, print the plan and change nothing |
+| `--dry-run` | With `--trash`/`--delete`, print the plan and change nothing (alone it warns and only reports) |
+| `--version` | Print version |
 
 ### Safe deletion
 
 - **Report-only by default** — nothing is moved or deleted.
 - `--trash DIR` is the recommended route: extras are moved preserving relative paths, collisions are renamed to `name (1).ext`, never overwritten; empty the trash yourself once you're sure.
-- `--delete` is the only way to truly delete, it must be typed explicitly, and the full list is printed before anything happens.
+- `--delete` is the only way to truly delete, it must be typed explicitly, and the full list is printed before anything happens (to stderr with `--json`, keeping stdout pure JSON).
+- Keep the `--trash` dir **outside** the scanned roots, or it will be rescanned next run (the tool warns but does not forbid it).
+- Unreadable files/dirs are skipped with a warning on stderr, never silently.
+- Exit codes: 0 = ok, 1 = some files failed to process, 2 = bad option/path.
 - When in doubt, preview with `--dry-run`. One copy per group is always kept (`--keep` decides which).
 
 ### Limitations

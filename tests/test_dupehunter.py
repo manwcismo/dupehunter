@@ -5,7 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -36,6 +36,12 @@ class DupeHunterTests(unittest.TestCase):
         with redirect_stdout(buf):
             code = main([str(a) for a in args])
         return code, buf.getvalue()
+
+    def run_cli_both(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main([str(a) for a in args])
+        return code, out.getvalue(), err.getvalue()
 
     # 1. duplicate group detection (recursive)
     def test_finds_duplicate_group_recursively(self):
@@ -172,6 +178,86 @@ class DupeHunterTests(unittest.TestCase):
         groups = find_duplicates([self.root, other])
         self.assertEqual(len(groups), 1)
         self.assertEqual(len(groups[0].files), 2)
+
+
+    # 13. explicit file roots: trash destination is inside the trash dir
+    def test_trash_explicit_file_roots(self):
+        now = time.time()
+        keep = self.write("a.txt", b"F" * 100, mtime=now - 1000)
+        extra1 = self.write("b.txt", b"F" * 100, mtime=now)
+        extra2 = self.write("c.txt", b"F" * 100, mtime=now)
+        trash = Path(self.tmp.name) / "trash"
+        trash.mkdir()
+        code, _ = self.run_cli(keep, extra1, extra2, "--trash", trash)
+        self.assertEqual(code, 0)
+        self.assertTrue(keep.exists())
+        self.assertFalse(extra1.exists())
+        self.assertFalse(extra2.exists())
+        # Moved INTO the trash dir, not to siblings like "trash (1)".
+        self.assertTrue((trash / "b.txt").exists())
+        self.assertTrue((trash / "c.txt").exists())
+        self.assertFalse((Path(self.tmp.name) / "trash (1)").exists())
+
+    # 14. --follow-symlinks terminates on symlink cycles
+    def test_follow_symlinks_cycle_terminates(self):
+        self.write("a.txt", b"C" * 100)
+        self.write("b.txt", b"C" * 100)
+        try:
+            (self.root / "loop1").symlink_to(self.root)
+            (self.root / "loop2").symlink_to(self.root)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not supported here")
+        groups = find_duplicates([self.root], follow_symlinks=True)
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(len(groups[0].files), 2)
+
+    # 15. parse_size units and rejection
+    def test_parse_size_units(self):
+        self.assertEqual(parse_size("10KB"), 10 * 1024)
+        self.assertEqual(parse_size("10MB"), 10 * 1024**2)
+        self.assertEqual(parse_size("1T"), 1024**4)
+        self.assertEqual(parse_size("2TB"), 2 * 1024**4)
+        for bad in ("-5K", "inf", "nan", "", "abc", "10XB"):
+            with self.assertRaises(ValueError, msg=bad):
+                parse_size(bad)
+
+    # 16. --trash pointing at a file is a clean error, nothing moved
+    def test_trash_path_is_file_rejected(self):
+        keep = self.write("a.txt", b"T" * 100)
+        extra = self.write("b.txt", b"T" * 100)
+        not_a_dir = self.write("trashfile", b"x")
+        code, _out, err = self.run_cli_both(
+            self.root, "--trash", not_a_dir)
+        self.assertEqual(code, 2)
+        self.assertIn("not a directory", err)
+        self.assertTrue(keep.exists() and extra.exists())
+
+    # 17. JSON delete prints the plan to stderr before acting
+    def test_json_delete_plan_on_stderr(self):
+        now = time.time()
+        keep = self.write("a.txt", b"J" * 100, mtime=now - 1000)
+        extra = self.write("b.txt", b"J" * 100, mtime=now)
+        code, out, err = self.run_cli_both(self.root, "--json", "--delete")
+        self.assertEqual(code, 0)
+        self.assertTrue(keep.exists())
+        self.assertFalse(extra.exists())
+        self.assertIn(str(extra), err)          # plan listed pre-action
+        data = json.loads(out)                  # stdout stays valid JSON
+        self.assertEqual(data["actions"][0]["action"], "delete")
+
+    # 18. --dry-run alone warns; unreadable roots are reported
+    def test_dry_run_alone_warns_and_on_error(self):
+        self.write("a.txt", b"W" * 100)
+        self.write("b.txt", b"W" * 100)
+        code, _out, err = self.run_cli_both(self.root, "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("--dry-run has no effect", err)
+        errors = []
+        missing = Path(self.tmp.name) / "does-not-exist"
+        groups = find_duplicates(
+            [missing], on_error=lambda p, e: errors.append(str(p)))
+        self.assertEqual(groups, [])
+        self.assertTrue(errors)
 
 
 if __name__ == "__main__":

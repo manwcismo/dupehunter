@@ -12,6 +12,17 @@ license = { text = "MIT" }
 authors = [{ name = "manwcismo" }]
 dependencies = []
 
+keywords = ["duplicate-files", "sha256", "disk-cleanup"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://manwcismo.github.io/dupehunter/"
+Repository = "https://github.com/manwcismo/dupehunter"
+
 [project.scripts]
 dupehunter = "dupehunter.cli:main"
 
